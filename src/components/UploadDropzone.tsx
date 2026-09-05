@@ -1,0 +1,604 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  UploadCloud,
+  X,
+  Sparkles,
+  AlertCircle,
+  ShieldAlert,
+  Image as ImageIcon,
+  Trash2,
+  Wand2,
+  LogIn,
+} from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
+import { useAuth } from "@/hooks/useAuth";
+import { validateFileBasics, validateDecodable, describeFile } from "@/lib/image-validation";
+import { ACCEPTED_EXTENSIONS, ACCEPTED_MIME_TYPES, MAX_FILE_SIZE_BYTES, formatBytes } from "@/lib/pricing";
+import {
+  startBackgroundRemoval,
+  finalizeBackgroundRemoval,
+  getResultDownloadUrl,
+  ProcessingError,
+} from "@/lib/processing.functions";
+import { BeforeAfterViewer } from "./BeforeAfterViewer";
+import { cn } from "@/lib/utils";
+
+type SelectedMeta = { file: File; previewUrl: string; width?: number; height?: number };
+
+type DropzoneState =
+  | { kind: "idle" }
+  | ({ kind: "selected" } & SelectedMeta)
+  | ({ kind: "processing"; progress: number; message: string } & SelectedMeta)
+  | {
+      kind: "success";
+      file: File;
+      previewUrl: string;
+      resultDataUrl: string;
+      blob: Blob;
+      jobId: string;
+      width?: number;
+      height?: number;
+      creditsRemaining?: number;
+      expiresAt?: string | null;
+    }
+  | { kind: "error"; file?: File; message: string; code: string };
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("image decode"));
+    img.src = src;
+  });
+}
+
+function buildSelected(
+  base: { file: File; previewUrl: string },
+  dims?: { width: number; height: number },
+): SelectedMeta {
+  if (dims) return { ...base, width: dims.width, height: dims.height };
+  return base;
+}
+
+export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
+  const { user, loading: authLoading } = useAuth();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [state, setState] = useState<DropzoneState>({ kind: "idle" });
+  const [dragOver, setDragOver] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+
+  useEffect(() => {
+    if (autoFocus && inputRef.current) {
+      const t = setTimeout(() => inputRef.current?.focus(), 150);
+      return () => clearTimeout(t);
+    }
+    return undefined;
+  }, [autoFocus]);
+
+  useEffect(() => {
+    return () => {
+      if (state.kind === "selected" || state.kind === "processing" || state.kind === "success") {
+        URL.revokeObjectURL(state.previewUrl);
+      }
+    };
+  }, [state.kind, state]);
+
+  const acceptAttr = [
+    ...Array.from(ACCEPTED_MIME_TYPES),
+    ...Array.from(ACCEPTED_EXTENSIONS).map((e) => `.${e}`),
+  ].join(",");
+
+  const readDimensions = (url: string): Promise<{ width: number; height: number }> =>
+    new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
+      img.onerror = () => reject(new Error("decode"));
+      img.src = url;
+    });
+
+  const fileToDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = () => reject(reader.error ?? new Error("read"));
+      reader.readAsDataURL(file);
+    });
+
+  const handleFile = useCallback(async (file: File) => {
+    const basic = validateFileBasics(file);
+    if (!basic.ok) {
+      setState({ kind: "error", message: basic.message, code: basic.code });
+      toast.error(basic.message);
+      return;
+    }
+    const decodable = await validateDecodable(file);
+    if (!decodable.ok) {
+      setState({ kind: "error", file, message: decodable.message, code: decodable.code });
+      toast.error(decodable.message);
+      return;
+    }
+    const previewUrl = URL.createObjectURL(file);
+    try {
+      const dims = await readDimensions(previewUrl);
+      setState({ kind: "selected", ...buildSelected({ file, previewUrl }, dims) });
+    } catch {
+      setState({ kind: "selected", ...buildSelected({ file, previewUrl }) });
+    }
+  }, []);
+
+  const onDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) handleFile(file);
+  };
+
+  const onClickInput = () => inputRef.current?.click();
+
+  const onInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) handleFile(file);
+    e.target.value = "";
+  };
+
+  const onRemoveFile = () => {
+    if (state.kind === "selected" || state.kind === "processing" || state.kind === "success") {
+      URL.revokeObjectURL(state.previewUrl);
+    }
+    setState({ kind: "idle" });
+  };
+
+  const applyMaskToImage = async (
+    imageDataUrl: string,
+    maskDataUrl: string,
+  ): Promise<{ dataUrl: string; blob: Blob }> => {
+    const imageEl = await loadImage(imageDataUrl);
+    const maskEl = await loadImage(maskDataUrl);
+    const width = imageEl.naturalWidth;
+    const height = imageEl.naturalHeight;
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("canvas not supported");
+
+    const maskCanvas = document.createElement("canvas");
+    maskCanvas.width = width;
+    maskCanvas.height = height;
+    const mctx = maskCanvas.getContext("2d");
+    if (!mctx) throw new Error("canvas not supported");
+    mctx.drawImage(maskEl, 0, 0, width, height);
+    const maskData = mctx.getImageData(0, 0, width, height).data;
+
+    ctx.clearRect(0, 0, width, height);
+    ctx.drawImage(imageEl, 0, 0, width, height);
+    const output = ctx.getImageData(0, 0, width, height);
+    for (let i = 0; i < maskData.length; i += 4) {
+      const lum = (maskData[i]! + maskData[i + 1]! + maskData[i + 2]!) / 3;
+      output.data[i + 3] = Math.round((lum / 255) * 255);
+    }
+    ctx.clearRect(0, 0, width, height);
+    ctx.putImageData(output, 0, 0);
+
+    const blob: Blob = await new Promise((resolve, reject) => {
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob failed"))), "image/png");
+    });
+    return { dataUrl: canvas.toDataURL("image/png"), blob };
+  };
+
+  const onStartProcessing = async () => {
+    if (state.kind !== "selected") return;
+    if (authLoading) return;
+    if (!user) {
+      toast.error("Sign in required", {
+        description: "Please sign in or create an account to process images.",
+      });
+      return;
+    }
+
+    const baseState: SelectedMeta = state;
+    const { file, previewUrl } = state;
+    const width = state.width;
+    const height = state.height;
+    setState({
+      kind: "processing",
+      ...baseState,
+      progress: 8,
+      message: "Uploading image...",
+    });
+
+    let progressInterval: ReturnType<typeof setInterval> | null = null;
+    try {
+      progressInterval = setInterval(() => {
+        setState((prev) =>
+          prev.kind === "processing"
+            ? {
+                ...prev,
+                progress: Math.min(prev.progress + (prev.progress < 55 ? 4 : prev.progress < 85 ? 1 : 0.3), 92),
+                message:
+                  prev.progress < 30
+                    ? "Uploading image..."
+                    : prev.progress < 60
+                      ? "Analyzing subject with AI..."
+                      : prev.progress < 85
+                        ? "AI is removing the background..."
+                        : "Finalizing transparent PNG...",
+              }
+            : prev,
+        );
+      }, 220);
+
+      const imageDataUrl = await fileToDataUrl(file);
+      const apiInput =
+        width !== undefined && height !== undefined
+          ? { filename: file.name, size: file.size, width, height, imageDataUrl }
+          : { filename: file.name, size: file.size, imageDataUrl };
+      const result = await startBackgroundRemoval({ data: apiInput });
+
+      setState((prev) =>
+        prev.kind === "processing" ? { ...prev, progress: 94, message: "Composing transparent result..." } : prev,
+      );
+
+      const { dataUrl, blob } = await applyMaskToImage(imageDataUrl, result.maskDataUrl);
+      const finalized = await finalizeBackgroundRemoval({
+        data: { jobId: result.jobId, resultDataUrl: dataUrl },
+      });
+
+      clearInterval(progressInterval);
+      progressInterval = null;
+
+      const successState = {
+        kind: "success" as const,
+        file,
+        previewUrl,
+        resultDataUrl: dataUrl,
+        blob,
+        jobId: result.jobId,
+        ...(finalized.expiresAt !== null && finalized.expiresAt !== undefined
+          ? { expiresAt: finalized.expiresAt }
+          : {}),
+      };
+      if (width !== undefined) (successState as any).width = width;
+      if (height !== undefined) (successState as any).height = height;
+      if (result.creditsRemaining !== undefined)
+        (successState as any).creditsRemaining = result.creditsRemaining;
+      setState(successState as DropzoneState);
+      toast.success("Background removed", { description: "Your transparent PNG is ready to download." });
+    } catch (error) {
+      if (progressInterval) clearInterval(progressInterval);
+      const code = error instanceof ProcessingError ? error.code : "PROCESSING_FAILED";
+      const message =
+        error instanceof ProcessingError
+          ? error.message
+          : "We couldn't remove the background from this image. Please try again.";
+      setState({ kind: "error", file, message, code });
+      toast.error(message);
+    }
+  };
+
+  const onDownload = async () => {
+    if (state.kind !== "success") return;
+    setDownloading(true);
+    try {
+      try {
+        const { url } = await getResultDownloadUrl({ data: { jobId: state.jobId } });
+        const a = document.createElement("a");
+        a.href = url;
+        const base = state.file.name.replace(/\.[^.]+$/, "");
+        a.download = `${base || "snapcut"}-transparent.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        return;
+      } catch {
+        const fallbackUrl = URL.createObjectURL(state.blob);
+        const a = document.createElement("a");
+        a.href = fallbackUrl;
+        const base = state.file.name.replace(/\.[^.]+$/, "");
+        a.download = `${base || "snapcut"}-transparent.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(fallbackUrl), 1500);
+      }
+    } catch {
+      toast.error("Download failed", { description: "Please try again in a moment." });
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  return (
+    <div className="w-full">
+      <input
+        ref={inputRef}
+        type="file"
+        accept={acceptAttr}
+        className="hidden sr-only"
+        onChange={onInputChange}
+        aria-hidden={state.kind !== "idle"}
+      />
+
+      {state.kind === "idle" && (
+        <Card
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragOver(true);
+          }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={onDrop}
+          onClick={onClickInput}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onClickInput();
+            }
+          }}
+          className={cn(
+            "group relative w-full cursor-pointer overflow-hidden border-2 border-dashed transition-all",
+            "bg-gradient-to-br from-card via-card to-primary/[0.02]",
+            dragOver
+              ? "border-primary ring-4 ring-primary/10 scale-[1.005] shadow-glow"
+              : "border-border/80 hover:border-primary/40 hover:bg-primary/[0.015] hover:shadow-soft",
+          )}
+        >
+          <div className="absolute inset-0 bg-veil opacity-60 pointer-events-none" />
+          <div className="relative flex flex-col items-center justify-center py-16 px-6 md:py-20 md:px-10 text-center">
+            <div
+              className={cn(
+                "relative mb-6 flex h-20 w-20 items-center justify-center rounded-3xl transition-all",
+                dragOver
+                  ? "bg-gradient-brand shadow-glow scale-110"
+                  : "bg-primary/10 group-hover:bg-primary/15 group-hover:scale-105",
+              )}
+            >
+              <UploadCloud
+                className={cn(
+                  "h-10 w-10 transition-colors",
+                  dragOver ? "text-white" : "text-primary group-hover:text-primary",
+                )}
+                strokeWidth={1.8}
+              />
+              {dragOver && (
+                <Sparkles className="absolute -top-2 -right-2 h-6 w-6 text-white drop-shadow animate-pulse" />
+              )}
+            </div>
+
+            <h3 className="text-xl md:text-2xl font-semibold tracking-tight text-foreground mb-2">
+              Drag &amp; drop your image here
+            </h3>
+            <p className="text-muted-foreground mb-6 text-sm md:text-base">
+              or <span className="text-primary font-medium underline-offset-2 group-hover:underline">choose a file</span>
+            </p>
+
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-secondary border border-border/60">
+                <ImageIcon className="h-3.5 w-3.5" />
+                JPG, PNG, WEBP
+              </div>
+              <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-secondary border border-border/60">
+                Max {formatBytes(MAX_FILE_SIZE_BYTES)}
+              </div>
+            </div>
+
+            {!user && !authLoading && (
+              <div className="mt-8 flex items-center gap-2 rounded-xl border border-warning/20 bg-warning/5 px-4 py-3 text-sm text-warning-foreground">
+                <ShieldAlert className="h-4 w-4 shrink-0 text-warning" />
+                <span className="text-left">
+                  <span className="font-medium">Processing requires an account.</span>{" "}
+                  <span className="text-muted-foreground">We&apos;ll guide you after upload.</span>
+                </span>
+              </div>
+            )}
+          </div>
+        </Card>
+      )}
+
+      {state.kind === "selected" && (
+        <Card className="overflow-hidden border-border/60 shadow-soft">
+          <div className="px-6 py-4 border-b border-border/60 flex items-center justify-between bg-secondary/30">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary shrink-0">
+                <ImageIcon className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-foreground truncate">{state.file.name}</p>
+                <p className="text-xs text-muted-foreground">{describeFile(state.file)}</p>
+              </div>
+            </div>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemoveFile();
+              }}
+              aria-label="Remove file"
+              className="text-muted-foreground hover:text-destructive shrink-0"
+            >
+              <Trash2 className="h-4 w-4" />
+            </Button>
+          </div>
+
+          <div className="grid md:grid-cols-2 gap-6 p-6">
+            <div className="aspect-[4/3] bg-checkerboard rounded-xl border border-border/60 flex items-center justify-center overflow-hidden">
+              <img
+                src={state.previewUrl}
+                alt="Uploaded preview"
+                className="max-h-full max-w-full object-contain rounded-lg shadow-soft"
+              />
+            </div>
+            <div className="flex flex-col justify-center gap-5">
+              <div>
+                <h4 className="text-lg font-semibold text-foreground mb-1">Ready to process</h4>
+                <p className="text-sm text-muted-foreground">
+                  SnapCut AI will detect the subject and remove the background in seconds.
+                </p>
+              </div>
+              <ul className="space-y-2">
+                {[
+                  "AI-powered subject detection",
+                  "Clean transparent PNG output",
+                  "1 credit used per image",
+                  "Result stored for 24 hours",
+                ].map((i) => (
+                  <li key={i} className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <Sparkles className="h-3.5 w-3.5 text-primary" />
+                    {i}
+                  </li>
+                ))}
+              </ul>
+              <div className="flex flex-col sm:flex-row gap-3 pt-1">
+                <Button
+                  size="lg"
+                  onClick={onStartProcessing}
+                  disabled={authLoading}
+                  className="bg-gradient-brand hover:opacity-90 shadow-glow text-base h-11"
+                >
+                  <Wand2 className="h-5 w-5" />
+                  {user ? "Remove Background" : (
+                    <>
+                      <LogIn className="h-5 w-5" />
+                      Sign In &amp; Remove
+                    </>
+                  )}
+                </Button>
+                <Button size="lg" variant="outline" onClick={onClickInput} className="h-11">
+                  Change Image
+                </Button>
+              </div>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {state.kind === "processing" && (
+        <Card className="overflow-hidden border-border/60 shadow-soft ring-2 ring-primary/10">
+          <div className="px-6 py-4 border-b border-border/60 flex items-center justify-between bg-gradient-to-r from-primary/10 via-accent/5 to-brand-blue/10">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="relative flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-brand shrink-0">
+                <Sparkles className="h-5 w-5 text-white animate-pulse" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-foreground truncate">{state.file.name}</p>
+                <p className="text-xs text-muted-foreground">{state.message}</p>
+              </div>
+            </div>
+            <span className="text-xs font-semibold text-gradient-brand">{Math.round(state.progress)}%</span>
+          </div>
+
+          <div className="grid md:grid-cols-2 gap-6 p-6">
+            <div className="aspect-[4/3] bg-checkerboard rounded-xl border border-border/60 flex items-center justify-center overflow-hidden relative">
+              <img
+                src={state.previewUrl}
+                alt="Uploaded preview"
+                className="max-h-full max-w-full object-contain rounded-lg opacity-70"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-background/30 via-transparent to-transparent pointer-events-none" />
+              <div className="absolute inset-x-0 bottom-0 h-full overflow-hidden pointer-events-none rounded-xl">
+                <div
+                  className="h-full bg-gradient-brand opacity-20 animate-sweep origin-left"
+                  style={{ width: `${Math.min(state.progress, 100)}%` }}
+                />
+              </div>
+            </div>
+            <div className="flex flex-col justify-center gap-6">
+              <div>
+                <h4 className="text-lg font-semibold text-foreground mb-1 flex items-center gap-2">
+                  <Sparkles className="h-5 w-5 text-primary animate-pulse" />
+                  AI is removing the background...
+                </h4>
+                <p className="text-sm text-muted-foreground">
+                  This usually takes a few seconds depending on image size and complexity.
+                </p>
+              </div>
+              <Progress value={state.progress} className="h-2 bg-secondary" />
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <div className="h-2 w-2 rounded-full bg-primary animate-pulse" />
+                Do not close this tab while processing is running.
+              </div>
+              <Button size="lg" variant="outline" className="w-fit h-11" disabled>
+                <X className="h-4 w-4 mr-2" />
+                Processing in progress
+              </Button>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {state.kind === "success" && (
+        <BeforeAfterViewer
+          original={{
+            url: state.previewUrl,
+            name: state.file.name,
+            size: state.file.size,
+            ...(state.width !== undefined && state.height !== undefined
+              ? { width: state.width, height: state.height }
+              : {}),
+          }}
+          result={{
+            dataUrl: state.resultDataUrl,
+            blob: state.blob,
+            jobId: state.jobId,
+            ...(state.creditsRemaining !== undefined ? { creditsRemaining: state.creditsRemaining } : {}),
+          }}
+          {...(state.expiresAt !== undefined ? { expiresAt: state.expiresAt } : {})}
+          onDownload={onDownload}
+          onReset={onRemoveFile}
+          downloading={downloading}
+        />
+      )}
+
+      {state.kind === "error" && (
+        <Card className="overflow-hidden border-destructive/30 shadow-soft">
+          <div className="px-6 py-4 border-b border-destructive/20 flex items-center justify-between bg-destructive/5">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-destructive/10 text-destructive shrink-0">
+                <AlertCircle className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-destructive">Processing failed</p>
+                <p className="text-xs text-muted-foreground">{state.code}</p>
+              </div>
+            </div>
+            {state.file && (
+              <p className="text-xs text-muted-foreground truncate max-w-[180px]">{state.file.name}</p>
+            )}
+          </div>
+          <div className="p-8 flex flex-col items-center text-center gap-5">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-destructive/10 text-destructive">
+              <AlertCircle className="h-7 w-7" />
+            </div>
+            <div>
+              <h4 className="text-lg font-semibold text-foreground mb-1">We couldn&apos;t finish that image</h4>
+              <p className="text-sm text-muted-foreground max-w-md">{state.message}</p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-3 pt-1">
+              <Button size="lg" variant="outline" onClick={onClickInput} className="h-11">
+                <UploadCloud className="h-4 w-4 mr-2" />
+                Change Image
+              </Button>
+              <Button
+                size="lg"
+                onClick={onStartProcessing}
+                disabled={!state.file}
+                className="h-11 bg-gradient-brand hover:opacity-90 shadow-glow"
+              >
+                Try Again
+              </Button>
+            </div>
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+export default UploadDropzone;
