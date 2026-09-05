@@ -14,16 +14,398 @@ export type Database = {
   }
   public: {
     Tables: {
-      [_ in never]: never
+      contact_messages: {
+        Row: {
+          created_at: string
+          email: string
+          id: string
+          message: string
+          name: string
+          subject: string
+          user_id: string | null
+        }
+        Insert: {
+          created_at?: string
+          email: string
+          id?: string
+          message: string
+          name: string
+          subject: string
+          user_id?: string | null
+        }
+        Update: {
+          created_at?: string
+          email?: string
+          id?: string
+          message?: string
+          name?: string
+          subject?: string
+          user_id?: string | null
+        }
+        Relationships: []
+      }
+      credit_balances: {
+        Row: {
+          balance: number
+          lifetime_used: number
+          period_reset_at: string
+          period_used: number
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          balance?: number
+          lifetime_used?: number
+          period_reset_at?: string
+          period_used?: number
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          balance?: number
+          lifetime_used?: number
+          period_reset_at?: string
+          period_used?: number
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      credit_transactions: {
+        Row: {
+          amount: number
+          balance_after: number
+          created_at: string
+          id: string
+          note: string | null
+          reference: string | null
+          type: Database["public"]["Enums"]["credit_txn_type"]
+          user_id: string
+        }
+        Insert: {
+          amount: number
+          balance_after: number
+          created_at?: string
+          id?: string
+          note?: string | null
+          reference?: string | null
+          type: Database["public"]["Enums"]["credit_txn_type"]
+          user_id: string
+        }
+        Update: {
+          amount?: number
+          balance_after?: number
+          created_at?: string
+          id?: string
+          note?: string | null
+          reference?: string | null
+          type?: Database["public"]["Enums"]["credit_txn_type"]
+          user_id?: string
+        }
+        Relationships: []
+      }
+      payments: {
+        Row: {
+          amount: number
+          created_at: string
+          credits_granted: number
+          currency: string
+          id: string
+          kind: string
+          plan_id: string | null
+          razorpay_order_id: string | null
+          razorpay_payment_id: string | null
+          razorpay_subscription_id: string | null
+          status: Database["public"]["Enums"]["payment_status"]
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          amount: number
+          created_at?: string
+          credits_granted?: number
+          currency?: string
+          id?: string
+          kind?: string
+          plan_id?: string | null
+          razorpay_order_id?: string | null
+          razorpay_payment_id?: string | null
+          razorpay_subscription_id?: string | null
+          status?: Database["public"]["Enums"]["payment_status"]
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          amount?: number
+          created_at?: string
+          credits_granted?: number
+          currency?: string
+          id?: string
+          kind?: string
+          plan_id?: string | null
+          razorpay_order_id?: string | null
+          razorpay_payment_id?: string | null
+          razorpay_subscription_id?: string | null
+          status?: Database["public"]["Enums"]["payment_status"]
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payments_plan_id_fkey"
+            columns: ["plan_id"]
+            isOneToOne: false
+            referencedRelation: "plans"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      plans: {
+        Row: {
+          billing_interval: string
+          created_at: string
+          credit_cost_per_image: number
+          currency: string
+          description: string
+          features: Json
+          id: string
+          is_active: boolean
+          monthly_credits: number
+          name: string
+          price_amount: number
+          sort_order: number
+        }
+        Insert: {
+          billing_interval?: string
+          created_at?: string
+          credit_cost_per_image?: number
+          currency?: string
+          description?: string
+          features?: Json
+          id: string
+          is_active?: boolean
+          monthly_credits?: number
+          name: string
+          price_amount?: number
+          sort_order?: number
+        }
+        Update: {
+          billing_interval?: string
+          created_at?: string
+          credit_cost_per_image?: number
+          currency?: string
+          description?: string
+          features?: Json
+          id?: string
+          is_active?: boolean
+          monthly_credits?: number
+          name?: string
+          price_amount?: number
+          sort_order?: number
+        }
+        Relationships: []
+      }
+      processing_jobs: {
+        Row: {
+          created_at: string
+          credits_charged: number
+          error_code: string | null
+          expires_at: string | null
+          file_size: number
+          height: number | null
+          id: string
+          input_asset_id: string | null
+          original_filename: string
+          original_format: string
+          output_asset_id: string | null
+          processing_completed_at: string | null
+          processing_started_at: string | null
+          status: Database["public"]["Enums"]["job_status"]
+          updated_at: string
+          user_id: string
+          width: number | null
+        }
+        Insert: {
+          created_at?: string
+          credits_charged?: number
+          error_code?: string | null
+          expires_at?: string | null
+          file_size: number
+          height?: number | null
+          id?: string
+          input_asset_id?: string | null
+          original_filename: string
+          original_format: string
+          output_asset_id?: string | null
+          processing_completed_at?: string | null
+          processing_started_at?: string | null
+          status?: Database["public"]["Enums"]["job_status"]
+          updated_at?: string
+          user_id: string
+          width?: number | null
+        }
+        Update: {
+          created_at?: string
+          credits_charged?: number
+          error_code?: string | null
+          expires_at?: string | null
+          file_size?: number
+          height?: number | null
+          id?: string
+          input_asset_id?: string | null
+          original_filename?: string
+          original_format?: string
+          output_asset_id?: string | null
+          processing_completed_at?: string | null
+          processing_started_at?: string | null
+          status?: Database["public"]["Enums"]["job_status"]
+          updated_at?: string
+          user_id?: string
+          width?: number | null
+        }
+        Relationships: []
+      }
+      profiles: {
+        Row: {
+          created_at: string
+          email: string | null
+          full_name: string | null
+          id: string
+          plan_id: string
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          email?: string | null
+          full_name?: string | null
+          id: string
+          plan_id?: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          email?: string | null
+          full_name?: string | null
+          id?: string
+          plan_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "profiles_plan_id_fkey"
+            columns: ["plan_id"]
+            isOneToOne: false
+            referencedRelation: "plans"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      razorpay_events: {
+        Row: {
+          event_type: string
+          id: string
+          payload: Json
+          processed_at: string
+        }
+        Insert: {
+          event_type: string
+          id: string
+          payload: Json
+          processed_at?: string
+        }
+        Update: {
+          event_type?: string
+          id?: string
+          payload?: Json
+          processed_at?: string
+        }
+        Relationships: []
+      }
+      subscriptions: {
+        Row: {
+          cancelled_at: string | null
+          created_at: string
+          current_period_end: string | null
+          current_period_start: string | null
+          id: string
+          plan_id: string
+          razorpay_customer_id: string | null
+          razorpay_subscription_id: string | null
+          status: Database["public"]["Enums"]["subscription_status"]
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          cancelled_at?: string | null
+          created_at?: string
+          current_period_end?: string | null
+          current_period_start?: string | null
+          id?: string
+          plan_id: string
+          razorpay_customer_id?: string | null
+          razorpay_subscription_id?: string | null
+          status?: Database["public"]["Enums"]["subscription_status"]
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          cancelled_at?: string | null
+          created_at?: string
+          current_period_end?: string | null
+          current_period_start?: string | null
+          id?: string
+          plan_id?: string
+          razorpay_customer_id?: string | null
+          razorpay_subscription_id?: string | null
+          status?: Database["public"]["Enums"]["subscription_status"]
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "subscriptions_plan_id_fkey"
+            columns: ["plan_id"]
+            isOneToOne: false
+            referencedRelation: "plans"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
     }
     Views: {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      consume_credits: {
+        Args: { _amount: number; _reference: string; _user_id: string }
+        Returns: number
+      }
+      grant_credits: {
+        Args: {
+          _amount: number
+          _note: string
+          _reference: string
+          _type: Database["public"]["Enums"]["credit_txn_type"]
+          _user_id: string
+        }
+        Returns: number
+      }
     }
     Enums: {
-      [_ in never]: never
+      credit_txn_type:
+        | "FREE_ALLOCATION"
+        | "PURCHASE"
+        | "SUBSCRIPTION"
+        | "PROCESSING_USAGE"
+        | "REFUND"
+      job_status: "QUEUED" | "PROCESSING" | "COMPLETED" | "FAILED" | "EXPIRED"
+      payment_status: "CREATED" | "PENDING" | "PAID" | "FAILED" | "REFUNDED"
+      subscription_status:
+        | "CREATED"
+        | "ACTIVE"
+        | "PAST_DUE"
+        | "CANCELLED"
+        | "EXPIRED"
     }
     CompositeTypes: {
       [_ in never]: never
@@ -150,6 +532,23 @@ export type CompositeTypes<
 
 export const Constants = {
   public: {
-    Enums: {},
+    Enums: {
+      credit_txn_type: [
+        "FREE_ALLOCATION",
+        "PURCHASE",
+        "SUBSCRIPTION",
+        "PROCESSING_USAGE",
+        "REFUND",
+      ],
+      job_status: ["QUEUED", "PROCESSING", "COMPLETED", "FAILED", "EXPIRED"],
+      payment_status: ["CREATED", "PENDING", "PAID", "FAILED", "REFUNDED"],
+      subscription_status: [
+        "CREATED",
+        "ACTIVE",
+        "PAST_DUE",
+        "CANCELLED",
+        "EXPIRED",
+      ],
+    },
   },
 } as const
