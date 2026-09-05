@@ -4,11 +4,10 @@ import {
   X,
   Sparkles,
   AlertCircle,
-  ShieldAlert,
   Image as ImageIcon,
   Trash2,
   Wand2,
-  LogIn,
+  Clipboard,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -135,6 +134,60 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
     }
   }, []);
 
+  // Support direct paste (Ctrl+V) anywhere on page
+  useEffect(() => {
+    const handlePaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const items = e.clipboardData?.items;
+      let pastedFile: File | null = null;
+
+      if (items) {
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          if (item.type.startsWith("image/")) {
+            const file = item.getAsFile();
+            if (file) {
+              const ext = item.type.split("/")[1] || "png";
+              const name =
+                file.name && file.name !== "image.png"
+                  ? file.name
+                  : `pasted-image-${Date.now()}.${ext}`;
+              pastedFile = new File([file], name, { type: file.type });
+              break;
+            }
+          }
+        }
+      }
+
+      if (!pastedFile && e.clipboardData?.files && e.clipboardData.files.length > 0) {
+        const file = e.clipboardData.files[0];
+        if (file.type.startsWith("image/")) {
+          pastedFile = file;
+        }
+      }
+
+      if (pastedFile) {
+        e.preventDefault();
+        toast.info("Image pasted from clipboard!", {
+          description: pastedFile.name,
+        });
+        handleFile(pastedFile);
+      }
+    };
+
+    window.addEventListener("paste", handlePaste);
+    return () => window.removeEventListener("paste", handlePaste);
+  }, [handleFile]);
+
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(false);
@@ -198,13 +251,6 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
 
   const onStartProcessing = async () => {
     if (state.kind !== "selected") return;
-    if (authLoading) return;
-    if (!user) {
-      toast.error("Sign in required", {
-        description: "Please sign in or create an account to process images.",
-      });
-      return;
-    }
 
     const baseState: SelectedMeta = state;
     const { file, previewUrl } = state;
@@ -383,7 +429,7 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
               or <span className="text-primary font-medium underline-offset-2 group-hover:underline">choose a file</span>
             </p>
 
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground">
               <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-secondary border border-border/60">
                 <ImageIcon className="h-3.5 w-3.5" />
                 JPG, PNG, WEBP
@@ -391,17 +437,11 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
               <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-secondary border border-border/60">
                 Max {formatBytes(MAX_FILE_SIZE_BYTES)}
               </div>
-            </div>
-
-            {!user && !authLoading && (
-              <div className="mt-8 flex items-center gap-2 rounded-xl border border-warning/20 bg-warning/5 px-4 py-3 text-sm text-warning-foreground">
-                <ShieldAlert className="h-4 w-4 shrink-0 text-warning" />
-                <span className="text-left">
-                  <span className="font-medium">Processing requires an account.</span>{" "}
-                  <span className="text-muted-foreground">We&apos;ll guide you after upload.</span>
-                </span>
+              <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-primary/10 text-primary border border-primary/20 font-medium">
+                <Clipboard className="h-3.5 w-3.5" />
+                Paste image (Ctrl + V)
               </div>
-            )}
+            </div>
           </div>
         </Card>
       )}
@@ -451,8 +491,8 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
                 {[
                   "AI-powered subject detection",
                   "Clean transparent PNG output",
-                  "1 credit used per image",
-                  "Result stored for 24 hours",
+                  "No signup or login required",
+                  "Instant high-quality cutout",
                 ].map((i) => (
                   <li key={i} className="flex items-center gap-2 text-sm text-muted-foreground">
                     <Sparkles className="h-3.5 w-3.5 text-primary" />
@@ -464,16 +504,10 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
                 <Button
                   size="lg"
                   onClick={onStartProcessing}
-                  disabled={authLoading}
                   className="bg-gradient-brand hover:opacity-90 shadow-glow text-base h-11"
                 >
                   <Wand2 className="h-5 w-5" />
-                  {user ? "Remove Background" : (
-                    <>
-                      <LogIn className="h-5 w-5" />
-                      Sign In &amp; Remove
-                    </>
-                  )}
+                  Remove Background
                 </Button>
                 <Button size="lg" variant="outline" onClick={onClickInput} className="h-11">
                   Change Image

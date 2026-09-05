@@ -31,6 +31,93 @@ function createSupabaseFetch(supabaseKey: string): typeof fetch {
   };
 }
 
+export const optionalSupabaseAuth = createMiddleware({ type: 'function' }).server(
+  async ({ next }) => {
+    const SUPABASE_URL = process.env['SUPABASE_URL'];
+    const SUPABASE_PUBLISHABLE_KEY = process.env['SUPABASE_PUBLISHABLE_KEY'];
+
+    if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
+      return next({
+        context: {
+          supabase: null,
+          userId: null,
+          claims: null,
+        },
+      });
+    }
+
+    const request = getRequest();
+    if (!request?.headers) {
+      return next({
+        context: {
+          supabase: null,
+          userId: null,
+          claims: null,
+        },
+      });
+    }
+
+    const authHeader = request.headers.get('authorization');
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return next({
+        context: {
+          supabase: null,
+          userId: null,
+          claims: null,
+        },
+      });
+    }
+
+    const token = authHeader.replace('Bearer ', '');
+    if (!token || token.split('.').length !== 3) {
+      return next({
+        context: {
+          supabase: null,
+          userId: null,
+          claims: null,
+        },
+      });
+    }
+
+    const supabase = createClient<Database>(
+      SUPABASE_URL!,
+      SUPABASE_PUBLISHABLE_KEY!,
+      {
+        global: {
+          fetch: createSupabaseFetch(SUPABASE_PUBLISHABLE_KEY!),
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        },
+        auth: {
+          storage: undefined,
+          persistSession: false,
+          autoRefreshToken: false,
+        },
+      }
+    );
+
+    const { data, error } = await supabase.auth.getClaims(token);
+    if (error || !data?.claims || !data.claims.sub) {
+      return next({
+        context: {
+          supabase: null,
+          userId: null,
+          claims: null,
+        },
+      });
+    }
+
+    return next({
+      context: {
+        supabase,
+        userId: data.claims.sub,
+        claims: data.claims,
+      },
+    });
+  },
+);
+
 export const requireSupabaseAuth = createMiddleware({ type: 'function' }).server(
   async ({ next }) => {
     
@@ -109,3 +196,4 @@ export const requireSupabaseAuth = createMiddleware({ type: 'function' }).server
     });
   },
 );
+

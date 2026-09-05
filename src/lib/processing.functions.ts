@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { requireSupabaseAuth, optionalSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { sniffImageFormat } from "./image-validation";
 import { CREDIT_COST_PER_IMAGE, MAX_FILE_SIZE_BYTES, RESULT_RETENTION_HOURS } from "./pricing";
 
@@ -35,15 +35,13 @@ function decodeDataUrl(dataUrl: string): Uint8Array {
 
 /**
  * Runs the real background removal:
- * validate -> check credits -> AI mask -> record job -> deduct credit.
- * The credit is only consumed after the AI step succeeds.
+ * validate -> check credits (if authenticated) -> AI mask -> record job (if authenticated).
  */
 export const startBackgroundRemoval = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([optionalSupabaseAuth])
   .inputValidator((input: unknown) => StartInput.parse(input))
   .handler(async ({ data, context }) => {
     const { userId } = context;
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { generateForegroundMask, AiProcessingError } = await import("./background-removal.server");
 
     // --- server-side validation (never trust the browser) ---
@@ -61,6 +59,29 @@ export const startBackgroundRemoval = createServerFn({ method: "POST" })
         "UNSUPPORTED_FORMAT",
         "Please upload a JPG, PNG, or WEBP image.",
       );
+
+    // Guest mode (unauthenticated user)
+    if (!userId) {
+      try {
+        const maskDataUrl = await generateForegroundMask(data.imageDataUrl);
+        return {
+          jobId: crypto.randomUUID(),
+          maskDataUrl,
+          creditsRemaining: undefined,
+        };
+      } catch (error) {
+        if (error instanceof ProcessingError) throw error;
+        if (error instanceof AiProcessingError) throw new ProcessingError(error.code, error.message);
+        console.error("[snapcut] unexpected processing failure (guest)", error);
+        throw new ProcessingError(
+          "PROCESSING_FAILED",
+          "We couldn't remove the background from this image. Please try again.",
+        );
+      }
+    }
+
+    // Authenticated user path
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
     // --- plan + credit check before spending AI capacity ---
     const { data: balance } = await supabaseAdmin
@@ -158,10 +179,13 @@ const FinalizeInput = z.object({
 
 /** Stores the finished transparent PNG as a temporary asset and completes the job. */
 export const finalizeBackgroundRemoval = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([optionalSupabaseAuth])
   .inputValidator((input: unknown) => FinalizeInput.parse(input))
   .handler(async ({ data, context }) => {
     const { userId } = context;
+    if (!userId) {
+      return { stored: false, expiresAt: null as string | null };
+    }
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
     const { data: job } = await supabaseAdmin
