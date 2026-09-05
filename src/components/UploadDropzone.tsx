@@ -79,13 +79,18 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
     return undefined;
   }, [autoFocus]);
 
+  const previewUrl =
+    state.kind === "selected" || state.kind === "processing" || state.kind === "success"
+      ? state.previewUrl
+      : undefined;
+
   useEffect(() => {
     return () => {
-      if (state.kind === "selected" || state.kind === "processing" || state.kind === "success") {
-        URL.revokeObjectURL(state.previewUrl);
+      if (previewUrl) {
+        URL.revokeObjectURL(previewUrl);
       }
     };
-  }, [state.kind, state]);
+  }, [previewUrl]);
 
   const acceptAttr = [
     ...Array.from(ACCEPTED_MIME_TYPES),
