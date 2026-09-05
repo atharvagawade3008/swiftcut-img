@@ -5,8 +5,8 @@
 
 export interface SettlementResult {
   status: "PAID" | "ALREADY_PAID" | "UNKNOWN_ORDER";
-  planId?: string;
-  creditsGranted?: number;
+  planId?: string | undefined;
+  creditsGranted?: number | undefined;
 }
 
 const PERIOD_DAYS = 30;
@@ -14,7 +14,6 @@ const PERIOD_DAYS = 30;
 export async function applyPaidPayment(params: {
   orderId: string;
   paymentId: string;
-  method?: string | null;
 }): Promise<SettlementResult> {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
@@ -28,10 +27,11 @@ export async function applyPaidPayment(params: {
   if (payment.status === "PAID")
     return { status: "ALREADY_PAID", planId: payment.plan_id ?? undefined };
 
+  const planId = payment.plan_id ?? "free";
   const { data: plan } = await supabaseAdmin
     .from("plans")
     .select("id, monthly_credits")
-    .eq("id", payment.plan_id ?? "free")
+    .eq("id", planId)
     .maybeSingle();
   const credits = plan?.monthly_credits ?? 0;
 
@@ -41,16 +41,14 @@ export async function applyPaidPayment(params: {
     .update({
       status: "PAID",
       razorpay_payment_id: params.paymentId,
-      method: params.method ?? null,
       credits_granted: credits,
-      paid_at: new Date().toISOString(),
     })
     .eq("id", payment.id)
     .neq("status", "PAID")
     .select("id")
     .maybeSingle();
 
-  if (!claimed) return { status: "ALREADY_PAID", planId: payment.plan_id ?? undefined };
+  if (!claimed) return { status: "ALREADY_PAID", planId };
 
   const periodStart = new Date();
   const periodEnd = new Date(periodStart.getTime() + PERIOD_DAYS * 24 * 3600 * 1000);
@@ -63,16 +61,13 @@ export async function applyPaidPayment(params: {
 
   await supabaseAdmin.from("subscriptions").insert({
     user_id: payment.user_id,
-    plan_id: payment.plan_id,
+    plan_id: planId,
     status: "ACTIVE",
     current_period_start: periodStart.toISOString(),
     current_period_end: periodEnd.toISOString(),
   });
 
-  await supabaseAdmin
-    .from("profiles")
-    .update({ plan_id: payment.plan_id })
-    .eq("id", payment.user_id);
+  await supabaseAdmin.from("profiles").update({ plan_id: planId }).eq("id", payment.user_id);
 
   if (credits > 0) {
     await supabaseAdmin.rpc("grant_credits", {
@@ -80,17 +75,18 @@ export async function applyPaidPayment(params: {
       _amount: credits,
       _type: "SUBSCRIPTION",
       _reference: payment.id,
+      _note: `SnapCut ${planId} plan credits`,
     });
   }
 
-  return { status: "PAID", planId: payment.plan_id ?? undefined, creditsGranted: credits };
+  return { status: "PAID", planId, creditsGranted: credits };
 }
 
-export async function markPaymentFailed(orderId: string, reason?: string) {
+export async function markPaymentFailed(orderId: string) {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   await supabaseAdmin
     .from("payments")
-    .update({ status: "FAILED", error_description: reason ?? null })
+    .update({ status: "FAILED" })
     .eq("razorpay_order_id", orderId)
     .neq("status", "PAID");
 }
