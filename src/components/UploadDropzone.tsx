@@ -8,11 +8,16 @@ import {
   Trash2,
   Wand2,
   Clipboard,
+  History,
+  DownloadCloud,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useLocation } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Switch } from "@/components/ui/switch";
 import { useAuth } from "@/hooks/useAuth";
 import { validateFileBasics, validateDecodable, describeFile } from "@/lib/image-validation";
 import { ACCEPTED_EXTENSIONS, ACCEPTED_MIME_TYPES, MAX_FILE_SIZE_BYTES, formatBytes } from "@/lib/pricing";
@@ -22,7 +27,18 @@ import {
   getResultDownloadUrl,
   ProcessingError,
 } from "@/lib/processing.functions";
+import {
+  getHistory,
+  saveHistoryItem,
+  getLastResult,
+  setLastResult,
+  getAutoDownloadPreference,
+  setAutoDownloadPreference,
+  compressImageThumbnail,
+  HistoryItem,
+} from "@/lib/history-storage";
 import { BeforeAfterViewer } from "./BeforeAfterViewer";
+import { HistoryViewer } from "./HistoryViewer";
 import { cn } from "@/lib/utils";
 
 type SelectedMeta = { file: File; previewUrl: string; width?: number; height?: number };
@@ -66,9 +82,78 @@ function buildSelected(
 export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
   const { user, loading: authLoading } = useAuth();
   const inputRef = useRef<HTMLInputElement>(null);
+  const location = useLocation({ select: (l) => l.search }) as { viewHistoryId?: string; start?: unknown };
   const [state, setState] = useState<DropzoneState>({ kind: "idle" });
   const [dragOver, setDragOver] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [activeTab, setActiveTab] = useState<"uploader" | "history">("uploader");
+  const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
+  const [autoDownload, setAutoDownload] = useState<boolean>(true);
+
+  // Load history, auto-download settings, and restore last active result on mount / refresh
+  useEffect(() => {
+    const history = getHistory();
+    setHistoryItems(history);
+    setAutoDownload(getAutoDownloadPreference());
+
+    // Restore last active background-removed image from local storage so it remains visible after refresh
+    const last = getLastResult();
+    if (last && last.resultDataUrl) {
+      (async () => {
+        try {
+          const res = await fetch(last.resultDataUrl);
+          const blob = await res.blob();
+          const file = new File([blob], last.filename, { type: "image/png" });
+          setState({
+            kind: "success",
+            file,
+            previewUrl: last.originalUrl || last.resultDataUrl,
+            resultDataUrl: last.resultDataUrl,
+            blob,
+            jobId: last.id,
+            ...(last.width ? { width: last.width } : {}),
+            ...(last.height ? { height: last.height } : {}),
+          });
+        } catch (err) {
+          console.warn("[snapcut] unable to restore last result from local storage", err);
+        }
+      })();
+    }
+  }, []);
+
+  const handleSelectHistoryItem = async (item: HistoryItem) => {
+    try {
+      const res = await fetch(item.resultDataUrl);
+      const blob = await res.blob();
+      const file = new File([blob], item.filename, { type: "image/png" });
+      setLastResult(item);
+      setState({
+        kind: "success",
+        file,
+        previewUrl: item.originalUrl || item.resultDataUrl,
+        resultDataUrl: item.resultDataUrl,
+        blob,
+        jobId: item.id,
+        ...(item.width ? { width: item.width } : {}),
+        ...(item.height ? { height: item.height } : {}),
+      });
+      setActiveTab("uploader");
+      toast.info(`Opened "${item.filename}" from history`);
+    } catch {
+      toast.error("Could not load image from history");
+    }
+  };
+
+  // Open history item if linked via URL search param
+  useEffect(() => {
+    if (location?.viewHistoryId) {
+      const items = getHistory();
+      const target = items.find((i) => i.id === location.viewHistoryId);
+      if (target) {
+        handleSelectHistoryItem(target);
+      }
+    }
+  }, [location?.viewHistoryId]);
 
   useEffect(() => {
     if (autoFocus && inputRef.current) {
@@ -207,6 +292,7 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
     if (state.kind === "selected" || state.kind === "processing" || state.kind === "success") {
       URL.revokeObjectURL(state.previewUrl);
     }
+    setLastResult(null);
     setState({ kind: "idle" });
   };
 
@@ -216,8 +302,8 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
   ): Promise<{ dataUrl: string; blob: Blob }> => {
     const imageEl = await loadImage(imageDataUrl);
     const maskEl = await loadImage(maskDataUrl);
-    const width = imageEl.naturalWidth;
-    const height = imageEl.naturalHeight;
+    const width = imageEl.naturalWidth || maskEl.naturalWidth;
+    const height = imageEl.naturalHeight || maskEl.naturalHeight;
 
     const canvas = document.createElement("canvas");
     canvas.width = width;
@@ -233,15 +319,44 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
     mctx.drawImage(maskEl, 0, 0, width, height);
     const maskData = mctx.getImageData(0, 0, width, height).data;
 
-    ctx.clearRect(0, 0, width, height);
-    ctx.drawImage(imageEl, 0, 0, width, height);
-    const output = ctx.getImageData(0, 0, width, height);
-    for (let i = 0; i < maskData.length; i += 4) {
-      const lum = (maskData[i]! + maskData[i + 1]! + maskData[i + 2]!) / 3;
-      output.data[i + 3] = Math.round((lum / 255) * 255);
+    // Detect whether maskEl is an already-transparent/cutout image vs a B&W mask
+    let transparentPixelCount = 0;
+    let coloredPixelCount = 0;
+    const totalPixels = maskData.length / 4;
+    const step = Math.max(1, Math.floor(totalPixels / 2000));
+
+    for (let i = 0; i < maskData.length; i += step * 4) {
+      const r = maskData[i]!;
+      const g = maskData[i + 1]!;
+      const b = maskData[i + 2]!;
+      const a = maskData[i + 3]!;
+
+      if (a < 250) {
+        transparentPixelCount++;
+      }
+      if (Math.abs(r - g) > 12 || Math.abs(g - b) > 12 || Math.abs(r - b) > 12) {
+        coloredPixelCount++;
+      }
     }
+
+    const sampledTotal = Math.floor(totalPixels / step);
+    const isAlreadyCutout = transparentPixelCount > sampledTotal * 0.005 || coloredPixelCount > sampledTotal * 0.005;
+
     ctx.clearRect(0, 0, width, height);
-    ctx.putImageData(output, 0, 0);
+
+    if (isAlreadyCutout) {
+      // n8n or the service returned an ALREADY-processed transparent/cutout PNG image!
+      ctx.drawImage(maskEl, 0, 0, width, height);
+    } else {
+      // It is a Black & White segmentation mask
+      ctx.drawImage(imageEl, 0, 0, width, height);
+      const output = ctx.getImageData(0, 0, width, height);
+      for (let i = 0; i < maskData.length; i += 4) {
+        const lum = (maskData[i]! + maskData[i + 1]! + maskData[i + 2]!) / 3;
+        output.data[i + 3] = Math.round(lum);
+      }
+      ctx.putImageData(output, 0, 0);
+    }
 
     const blob: Blob = await new Promise((resolve, reject) => {
       canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob failed"))), "image/png");
@@ -318,8 +433,52 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
       if (height !== undefined) (successState as any).height = height;
       if (result.creditsRemaining !== undefined)
         (successState as any).creditsRemaining = result.creditsRemaining;
+      
+      // 1. Immediately switch state to success so BeforeAfterViewer shows side-by-side view
       setState(successState as DropzoneState);
-      toast.success("Background removed", { description: "Your transparent PNG is ready to download." });
+      setActiveTab("uploader");
+
+      // 2. Automatically download transparent PNG at the exact same time
+      if (autoDownload) {
+        try {
+          const downloadUrl = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = downloadUrl;
+          const base = file.name.replace(/\.[^.]+$/, "");
+          a.download = `${base || "snapcut"}-transparent.png`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(downloadUrl), 5000);
+          toast.success("Background removed & downloaded!", {
+            description: `${base}-transparent.png saved automatically.`,
+          });
+        } catch (err) {
+          console.error("[snapcut] auto-download error:", err);
+          toast.success("Background removed", { description: "Your transparent PNG is ready to download." });
+        }
+      } else {
+        toast.success("Background removed", { description: "Your transparent PNG is ready to download." });
+      }
+
+      // 3. Compress original image to lightweight thumbnail so original image is ALWAYS preserved for side-by-side view
+      try {
+        const compressedOriginal = await compressImageThumbnail(imageDataUrl, 600);
+        const historyItem: HistoryItem = {
+          id: result.jobId || crypto.randomUUID(),
+          filename: file.name,
+          timestamp: Date.now(),
+          originalUrl: compressedOriginal,
+          resultDataUrl: dataUrl,
+          fileSize: file.size,
+          ...(width !== undefined ? { width } : {}),
+          ...(height !== undefined ? { height } : {}),
+        };
+        saveHistoryItem(historyItem);
+        setHistoryItems(getHistory());
+      } catch (err) {
+        console.warn("[snapcut] error saving to history:", err);
+      }
     } catch (error) {
       if (progressInterval) clearInterval(progressInterval);
       const code = error instanceof ProcessingError ? error.code : "PROCESSING_FAILED";
@@ -365,7 +524,7 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
   };
 
   return (
-    <div className="w-full">
+    <div className="w-full space-y-6">
       <input
         ref={inputRef}
         type="file"
@@ -375,7 +534,62 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
         aria-hidden={state.kind !== "idle"}
       />
 
-      {state.kind === "idle" && (
+      {/* Tabs and Auto-download toggle controls */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as any)} className="w-auto">
+          <TabsList className="bg-secondary/60 p-1 border border-border/60 rounded-xl h-11">
+            <TabsTrigger
+              value="uploader"
+              className="rounded-lg px-4 py-2 text-sm font-medium gap-2 data-[state=active]:bg-background data-[state=active]:shadow-soft cursor-pointer"
+            >
+              <Wand2 className="h-4 w-4 text-primary" />
+              Remove Background
+            </TabsTrigger>
+            <TabsTrigger
+              value="history"
+              className="rounded-lg px-4 py-2 text-sm font-medium gap-2 data-[state=active]:bg-background data-[state=active]:shadow-soft cursor-pointer"
+            >
+              <History className="h-4 w-4 text-primary" />
+              History
+              {historyItems.length > 0 && (
+                <span className="ml-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-primary/10 text-primary border border-primary/20">
+                  {historyItems.length}
+                </span>
+              )}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+
+        {/* Auto-download switch */}
+        <div className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-card border border-border/60 shadow-soft text-xs self-start sm:self-auto">
+          <DownloadCloud className="h-4 w-4 text-primary shrink-0" />
+          <div className="flex flex-col">
+            <span className="font-semibold text-foreground leading-tight">Auto-download</span>
+            <span className="text-[10px] text-muted-foreground">Save PNG immediately</span>
+          </div>
+          <Switch
+            checked={autoDownload}
+            onCheckedChange={(checked) => {
+              setAutoDownload(checked);
+              setAutoDownloadPreference(checked);
+              toast.info(checked ? "Auto-download enabled" : "Auto-download disabled");
+            }}
+            aria-label="Toggle auto-download"
+            className="ml-2 scale-90"
+          />
+        </div>
+      </div>
+
+      {activeTab === "history" ? (
+        <HistoryViewer
+          items={historyItems}
+          onRefresh={() => setHistoryItems(getHistory())}
+          onSelectImage={handleSelectHistoryItem}
+          onGoToUpload={() => setActiveTab("uploader")}
+        />
+      ) : (
+        <>
+          {state.kind === "idle" && (
         <Card
           onDragOver={(e) => {
             e.preventDefault();
@@ -635,6 +849,8 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
             </div>
           </div>
         </Card>
+      )}
+        </>
       )}
     </div>
   );

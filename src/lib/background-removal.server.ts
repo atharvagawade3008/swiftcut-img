@@ -1,9 +1,13 @@
 /**
- * Server-only AI background-removal call (Lovable AI Gateway).
- * Returns a foreground/background mask that the client applies to the original
- * image to produce a real transparent PNG. Credentials never leave the server.
+ * Server-only AI background-removal calls.
+ * Sends the image in binary format to the n8n background-removal webhook:
+ * https://atharvagawade30.app.n8n.cloud/webhook/remove-background
+ *
+ * Returns a foreground mask / processed transparent PNG data URL.
  */
+import { sniffImageFormat } from "./image-validation";
 
+const N8N_WEBHOOK_URL = "https://atharvagawade30.app.n8n.cloud/webhook/remove-background";
 const GATEWAY_URL = "https://ai.gateway.lovable.dev/v1/chat/completions";
 const MASK_MODEL = "google/gemini-3.1-flash-image";
 
@@ -26,7 +30,157 @@ export class AiProcessingError extends Error {
   }
 }
 
-export async function generateForegroundMask(imageDataUrl: string): Promise<string> {
+/**
+ * Sends image in binary format to n8n webhook https://atharvagawade30.app.n8n.cloud/webhook/remove-background
+ */
+async function removeBackgroundWithN8nWebhook(
+  bytes: Uint8Array,
+  mimeType: string,
+  filename: string
+): Promise<string | null> {
+  console.log(`[snapcut] Sending binary image (${bytes.byteLength} bytes, ${mimeType}) to n8n webhook: ${N8N_WEBHOOK_URL}`);
+
+  try {
+    const response = await fetch(N8N_WEBHOOK_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": mimeType,
+        "Content-Length": bytes.byteLength.toString(),
+        "X-Filename": filename,
+        "Content-Disposition": `attachment; filename="${filename}"`,
+      },
+      body: bytes,
+    });
+
+    if (!response.ok) {
+      console.warn(`[snapcut] n8n webhook HTTP ${response.status}`);
+      const errText = await response.text().catch(() => "");
+      console.warn(`[snapcut] n8n webhook response text:`, errText);
+      return null;
+    }
+
+    const contentType = response.headers.get("content-type") || "";
+    const buffer = await response.arrayBuffer();
+    const uint8 = new Uint8Array(buffer);
+    const returnedFormat = sniffImageFormat(uint8);
+
+    // 1. If binary image returned in response body
+    if (returnedFormat || contentType.startsWith("image/") || contentType.includes("octet-stream")) {
+      const base64 = Buffer.from(buffer).toString("base64");
+      const outMime =
+        returnedFormat === "jpg"
+          ? "image/jpeg"
+          : returnedFormat === "webp"
+            ? "image/webp"
+            : contentType.startsWith("image/")
+              ? contentType
+              : "image/png";
+      return `data:${outMime};base64,${base64}`;
+    }
+
+    // 2. If text/JSON returned
+    const text = new TextDecoder().decode(uint8).trim();
+    if (!text) return null;
+
+    const urlToDataUrl = async (url: string): Promise<string> => {
+      try {
+        console.log(`[snapcut] Fetching image from n8n returned URL: ${url}`);
+        const res = await fetch(url);
+        if (res.ok) {
+          const buffer = await res.arrayBuffer();
+          const imgUint8 = new Uint8Array(buffer);
+          const returnedFormat = sniffImageFormat(imgUint8);
+          const base64 = Buffer.from(buffer).toString("base64");
+          const mime =
+            returnedFormat === "jpg"
+              ? "image/jpeg"
+              : returnedFormat === "webp"
+                ? "image/webp"
+                : res.headers.get("content-type") || "image/png";
+          return `data:${mime};base64,${base64}`;
+        }
+      } catch (err) {
+        console.error("[snapcut] Error fetching image from n8n URL:", url, err);
+      }
+      return url;
+    };
+
+    try {
+      const parsed = JSON.parse(text);
+      const item = Array.isArray(parsed) ? parsed[0] : parsed;
+      const dataObj = item?.json ?? item;
+
+      const possibleUrl =
+        dataObj?.url ||
+        dataObj?.maskDataUrl ||
+        dataObj?.resultDataUrl ||
+        dataObj?.mask ||
+        dataObj?.image ||
+        dataObj?.data ||
+        dataObj?.output ||
+        dataObj?.binary?.data;
+
+      if (typeof possibleUrl === "string") {
+        const trimmed = possibleUrl.trim();
+        if (trimmed.startsWith("data:image/")) return trimmed;
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+          return await urlToDataUrl(trimmed);
+        }
+        if (/^[A-Za-z0-9+/=]+$/.test(trimmed)) {
+          return `data:image/png;base64,${trimmed}`;
+        }
+      }
+    } catch {
+      const trimmed = text.trim();
+      if (trimmed.startsWith("data:image/")) return trimmed;
+      if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+        return await urlToDataUrl(trimmed);
+      }
+      if (/^[A-Za-z0-9+/=]+$/.test(trimmed)) {
+        return `data:image/png;base64,${trimmed}`;
+      }
+    }
+
+    return null;
+  } catch (error) {
+    console.error("[snapcut] Error sending binary image to n8n webhook:", error);
+    return null;
+  }
+}
+
+export async function generateForegroundMask(
+  imageDataUrl: string,
+  imageBytes?: Uint8Array,
+  format?: string | null,
+  filename?: string,
+): Promise<string> {
+  // 1. Extract or use binary bytes
+  let bytes = imageBytes;
+  if (!bytes) {
+    const commaIndex = imageDataUrl.indexOf(",");
+    const base64 = commaIndex >= 0 ? imageDataUrl.slice(commaIndex + 1) : imageDataUrl;
+    bytes = new Uint8Array(Buffer.from(base64, "base64"));
+  }
+
+  const detectedFormat = format || sniffImageFormat(bytes);
+  const mimeType =
+    detectedFormat === "jpeg" || detectedFormat === "jpg"
+      ? "image/jpeg"
+      : detectedFormat === "webp"
+        ? "image/webp"
+        : "image/png";
+
+  const name = filename || "image.png";
+
+  // 2. Send image in binary format to n8n webhook: https://atharvagawade30.app.n8n.cloud/webhook/remove-background
+  const n8nResult = await removeBackgroundWithN8nWebhook(bytes, mimeType, name);
+  if (n8nResult) {
+    console.log("[snapcut] Successfully processed image via n8n webhook!");
+    return n8nResult;
+  }
+
+  // 3. Fallback to AI gateway if n8n webhook is offline/unreachable/inactive
+  console.log("[snapcut] Falling back to Lovable AI Gateway...");
   const apiKey = process.env["LOVABLE_API_KEY"];
   if (!apiKey) throw new AiProcessingError("AI_NOT_CONFIGURED", "Image processing is not configured.");
 
@@ -94,3 +248,4 @@ export async function generateForegroundMask(imageDataUrl: string): Promise<stri
   }
   return maskUrl;
 }
+

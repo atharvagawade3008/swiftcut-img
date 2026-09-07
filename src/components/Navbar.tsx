@@ -29,6 +29,7 @@ export function Navbar() {
   ];
   const guestNav = [
     { label: "How It Works", href: "/#how-it-works" },
+    { label: "History", href: "/history" },
     { label: "Pricing", href: "/#pricing" },
   ];
   const navLinks = user ? authNav : guestNav;

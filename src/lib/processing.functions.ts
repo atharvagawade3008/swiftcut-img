@@ -63,7 +63,7 @@ export const startBackgroundRemoval = createServerFn({ method: "POST" })
     // Guest mode (unauthenticated user)
     if (!userId) {
       try {
-        const maskDataUrl = await generateForegroundMask(data.imageDataUrl);
+        const maskDataUrl = await generateForegroundMask(data.imageDataUrl, bytes, format, data.filename);
         return {
           jobId: crypto.randomUUID(),
           maskDataUrl,
@@ -121,7 +121,7 @@ export const startBackgroundRemoval = createServerFn({ method: "POST" })
     }
 
     try {
-      const maskDataUrl = await generateForegroundMask(data.imageDataUrl);
+      const maskDataUrl = await generateForegroundMask(data.imageDataUrl, bytes, format, data.filename);
 
       const { data: newBalance, error: creditError } = await supabaseAdmin.rpc("consume_credits", {
         _user_id: userId,
