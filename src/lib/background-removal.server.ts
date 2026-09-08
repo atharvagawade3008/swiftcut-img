@@ -180,7 +180,7 @@ export async function generateForegroundMask(
   }
 
   // 3. Fallback to AI gateway if n8n webhook is offline/unreachable/inactive
-  console.log("[snapcut] Falling back to Lovable AI Gateway...");
+  console.log("[snapcut] Falling back to AI Gateway...");
   const apiKey = process.env["LOVABLE_API_KEY"];
   if (!apiKey) throw new AiProcessingError("AI_NOT_CONFIGURED", "Image processing is not configured.");
 

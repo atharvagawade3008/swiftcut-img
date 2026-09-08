@@ -11,15 +11,20 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { useAuth } from "@/hooks/useAuth";
+import { Logo } from "@/components/Logo";
 
 export function Navbar() {
   const { user, loading, signOut } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  const initials =
-    user?.email && typeof user.email === "string"
-      ? user.email.split("@")[0]?.slice(0, 2).toUpperCase() ?? "SC"
-      : "SC";
+  const displayName: string =
+    (user?.user_metadata as { full_name?: string; name?: string } | undefined)?.full_name ||
+    (user?.user_metadata as { full_name?: string; name?: string } | undefined)?.name ||
+    user?.email ||
+    "";
+  const initials = displayName
+    ? displayName.trim().charAt(0).toUpperCase()
+    : "S";
 
   const authNav = [
     { label: "Home", href: "/" },
@@ -60,14 +65,7 @@ export function Navbar() {
   return (
     <header className="sticky top-0 z-50 w-full border-b border-border/60 bg-background/80 backdrop-blur-xl">
       <div className="container-page flex h-16 items-center justify-between">
-        <Link to="/" className="flex items-center gap-2 group">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-brand shadow-glow transition-transform group-hover:scale-105">
-            <Scissors className="h-5 w-5 text-white" strokeWidth={2.4} />
-          </div>
-          <span className="text-lg font-semibold tracking-tight text-foreground">
-            SnapCut<span className="text-gradient-brand">AI</span>
-          </span>
-        </Link>
+        <Logo size="md" />
 
         <nav className="hidden md:flex items-center gap-8">
           {navLinks.map(renderNavLink)}
@@ -98,16 +96,16 @@ export function Navbar() {
                     </div>
                   </div>
                   <DropdownMenuItem asChild>
-                    <a href="/dashboard" className="cursor-pointer">
+                    <Link to="/dashboard" className="cursor-pointer">
                       <LayoutDashboard className="h-4 w-4 mr-2" />
                       Dashboard
-                    </a>
+                    </Link>
                   </DropdownMenuItem>
                   <DropdownMenuItem asChild>
-                    <a href="/history" className="cursor-pointer">
+                    <Link to="/history" className="cursor-pointer">
                       <History className="h-4 w-4 mr-2" />
                       History
-                    </a>
+                    </Link>
                   </DropdownMenuItem>
                   <DropdownMenuItem asChild>
                     <a href="/settings" className="cursor-pointer">
@@ -128,11 +126,11 @@ export function Navbar() {
           ) : (
             <>
               <Button variant="ghost" size="sm" asChild>
-                <a href="/login">Login</a>
+                <Link to="/login">Login</Link>
               </Button>
-              <Link to="/" search={{ start: true }}>
-                <Button size="sm">Remove Background</Button>
-              </Link>
+              <Button size="sm" asChild className="bg-gradient-brand hover:opacity-90 shadow-glow">
+                <Link to="/login">Get Started</Link>
+              </Button>
             </>
           )}
         </div>
@@ -183,12 +181,12 @@ export function Navbar() {
                     </Avatar>
                     <span className="text-sm font-medium truncate">{user.email ?? ""}</span>
                   </div>
-                  <a href="/dashboard" onClick={() => setMobileOpen(false)}>
+                  <Link to="/dashboard" onClick={() => setMobileOpen(false)}>
                     <Button variant="outline" size="sm" className="w-full">
                       <LayoutDashboard className="h-4 w-4 mr-2" />
                       Dashboard
                     </Button>
-                  </a>
+                  </Link>
                   <Button
                     variant="ghost"
                     size="sm"
@@ -199,11 +197,11 @@ export function Navbar() {
                   </Button>
                 </>
               ) : (
-                <a href="/login" onClick={() => setMobileOpen(false)}>
+                <Link to="/login" onClick={() => setMobileOpen(false)}>
                   <Button variant="outline" size="sm" className="w-full">
                     Login
                   </Button>
-                </a>
+                </Link>
               )}
               <Link to="/" search={{ start: true }} onClick={() => setMobileOpen(false)}>
                 <Button size="sm" className="w-full">

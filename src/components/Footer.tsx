@@ -1,5 +1,4 @@
-import { Link } from "@tanstack/react-router";
-import { Scissors } from "lucide-react";
+import { Logo } from "@/components/Logo";
 
 export function Footer() {
   return (
@@ -7,14 +6,9 @@ export function Footer() {
       <div className="container-page py-14">
         <div className="grid grid-cols-2 md:grid-cols-5 gap-10">
           <div className="col-span-2">
-            <Link to="/" className="flex items-center gap-2 mb-4">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-brand shadow-glow">
-                <Scissors className="h-5 w-5 text-white" strokeWidth={2.4} />
-              </div>
-              <span className="text-lg font-semibold tracking-tight">
-                SnapCut<span className="text-gradient-brand">AI</span>
-              </span>
-            </Link>
+            <div className="mb-4">
+              <Logo size="md" />
+            </div>
             <p className="text-sm text-muted-foreground max-w-xs leading-relaxed">
               Remove backgrounds from any image in one click. Fast, accurate, and built for creators, sellers, and professionals.
             </p>

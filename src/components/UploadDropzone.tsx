@@ -10,9 +10,11 @@ import {
   Clipboard,
   History,
   DownloadCloud,
+  LogIn,
+  Lock,
 } from "lucide-react";
 import { toast } from "sonner";
-import { useLocation } from "@tanstack/react-router";
+import { useLocation, Link } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
@@ -36,6 +38,8 @@ import {
   setAutoDownloadPreference,
   compressImageThumbnail,
   HistoryItem,
+  getGuestUsageCount,
+  incrementGuestUsageCount,
 } from "@/lib/history-storage";
 import { BeforeAfterViewer } from "./BeforeAfterViewer";
 import { HistoryViewer } from "./HistoryViewer";
@@ -59,7 +63,8 @@ type DropzoneState =
       creditsRemaining?: number;
       expiresAt?: string | null;
     }
-  | { kind: "error"; file?: File; message: string; code: string };
+  | { kind: "error"; file?: File; message: string; code: string }
+  | ({ kind: "signin_gate" } & SelectedMeta);
 
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -367,10 +372,20 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
   const onStartProcessing = async () => {
     if (state.kind !== "selected") return;
 
+    // Guest quota check — allow 1 free image, then require sign-in
+    if (!user) {
+      const used = getGuestUsageCount();
+      if (used >= 1) {
+        setState({ ...state, kind: "signin_gate" });
+        toast.info("Sign in to process more images", {
+          description: "You've used your 1 free image. Sign in for unlimited access.",
+        });
+        return;
+      }
+    }
+
     const baseState: SelectedMeta = state;
-    const { file, previewUrl } = state;
-    const width = state.width;
-    const height = state.height;
+    const { file, previewUrl, width, height } = baseState;
     setState({
       kind: "processing",
       ...baseState,
@@ -463,6 +478,10 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
 
       // 3. Compress original image to lightweight thumbnail so original image is ALWAYS preserved for side-by-side view
       try {
+        // If guest, record usage AFTER successful processing
+        if (!user) {
+          incrementGuestUsageCount();
+        }
         const compressedOriginal = await compressImageThumbnail(imageDataUrl, 600);
         const historyItem: HistoryItem = {
           id: result.jobId || crypto.randomUUID(),
@@ -705,7 +724,7 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
                 {[
                   "AI-powered subject detection",
                   "Clean transparent PNG output",
-                  "No signup or login required",
+                  "1 free image — no account needed",
                   "Instant high-quality cutout",
                 ].map((i) => (
                   <li key={i} className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -845,6 +864,47 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
                 className="h-11 bg-gradient-brand hover:opacity-90 shadow-glow"
               >
                 Try Again
+              </Button>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {state.kind === "signin_gate" && (
+        <Card className="overflow-hidden border-primary/30 shadow-soft">
+          <div className="px-6 py-4 border-b border-primary/20 flex items-center justify-between bg-primary/5">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary shrink-0">
+                <Lock className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-foreground">Sign In Required</p>
+                <p className="text-xs text-muted-foreground">Free Guest Quota Reached (1/1 image used)</p>
+              </div>
+            </div>
+            {state.file && (
+              <p className="text-xs text-muted-foreground truncate max-w-[180px]">{state.file.name}</p>
+            )}
+          </div>
+          <div className="p-8 flex flex-col items-center text-center gap-5">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+              <LogIn className="h-7 w-7" />
+            </div>
+            <div>
+              <h4 className="text-xl font-bold text-foreground mb-2">Sign in to process more photos</h4>
+              <p className="text-sm text-muted-foreground max-w-md">
+                You have used your 1 free background removal without signing in. Create a free account or sign in to process unlimited photos!
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-3 pt-2">
+              <Button size="lg" variant="outline" onClick={onRemoveFile} className="h-11">
+                Cancel
+              </Button>
+              <Button size="lg" asChild className="h-11 bg-gradient-brand hover:opacity-90 shadow-glow font-semibold">
+                <Link to="/login">
+                  <LogIn className="h-4 w-4 mr-2" />
+                  Sign In / Create Account
+                </Link>
               </Button>
             </div>
           </div>

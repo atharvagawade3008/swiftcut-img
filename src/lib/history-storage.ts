@@ -136,6 +136,40 @@ export function setAutoDownloadPreference(enabled: boolean): void {
  * Creates a lightweight compressed JPEG thumbnail for storage in localStorage
  * so original images are never lost on refresh while staying well within storage quotas.
  */
+// ---------------------------------------------------------------------------
+// Guest free-usage quota (1 image without sign-in)
+// ---------------------------------------------------------------------------
+const GUEST_USAGE_KEY = "snapcut_guest_usage";
+
+export function getGuestUsageCount(): number {
+  if (typeof window === "undefined") return 0;
+  try {
+    return parseInt(localStorage.getItem(GUEST_USAGE_KEY) ?? "0", 10) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function incrementGuestUsageCount(): number {
+  if (typeof window === "undefined") return 0;
+  try {
+    const next = getGuestUsageCount() + 1;
+    localStorage.setItem(GUEST_USAGE_KEY, String(next));
+    return next;
+  } catch {
+    return 0;
+  }
+}
+
+export function resetGuestUsageCount(): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.removeItem(GUEST_USAGE_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
 export async function compressImageThumbnail(dataUrl: string, maxDim = 600): Promise<string> {
   if (typeof window === "undefined") return dataUrl;
   return new Promise((resolve) => {
