@@ -170,7 +170,7 @@ PAYMENTS:
 
 HOSTING:
 
-- Netlify
+- Vercel
 
 SOURCE CONTROL:
 
