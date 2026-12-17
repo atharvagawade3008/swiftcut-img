@@ -1,4 +1,5 @@
-﻿import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+﻿import { useEffect, useState } from "react";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
   Wand2,
   History,
@@ -17,6 +18,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { useAuth } from "@/hooks/useAuth";
 import { requireAuth } from "@/lib/auth-guard";
 import { getHistory } from "@/lib/history-storage";
+import { getAccountOverview } from "@/lib/processing.functions";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/dashboard")({
@@ -63,12 +65,40 @@ function StatCard({
   );
 }
 
+type AccountOverview = {
+  profile: {
+    email: string | null;
+    full_name: string | null;
+    plan_id: string | null;
+    plans?: { name?: string | null } | null;
+  } | null;
+  balance: { balance: number } | null;
+  recentJobs: Array<{ id: string; status: string }>;
+};
+
 function DashboardPage() {
   const { user, signOut } = useAuth();
   const navigate = useNavigate();
+  const [overview, setOverview] = useState<AccountOverview | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    getAccountOverview()
+      .then((data) => {
+        if (active) setOverview(data as AccountOverview);
+      })
+      .catch((err) => {
+        console.error("[snapcut] account overview failed", err);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.id]);
 
   const history = getHistory();
   const recentItems = history.slice(0, 4);
+  const planName = overview?.profile?.plans?.name ?? "Free";
+  const creditsRemaining = overview?.balance?.balance;
 
   const initials =
     user?.email && typeof user.email === "string"
@@ -115,7 +145,7 @@ function DashboardPage() {
           <div className="flex items-center gap-3 flex-wrap">
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-primary/10 text-primary text-xs font-semibold border border-primary/20">
               <Crown className="h-3.5 w-3.5" />
-              Free Plan
+              {planName} Plan
             </span>
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-secondary text-muted-foreground text-xs font-medium border border-border/60">
               <Clock className="h-3.5 w-3.5" />
@@ -150,7 +180,7 @@ function DashboardPage() {
             icon={TrendingUp}
             label="This Month"
             value={history.filter((h) => {
-              const d = new Date(h.processedAt);
+              const d = new Date(h.timestamp);
               const now = new Date();
               return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
             }).length}
@@ -160,14 +190,14 @@ function DashboardPage() {
           <StatCard
             icon={Zap}
             label="Credits Remaining"
-            value="∞"
-            sub="Free plan — unlimited"
+            value={creditsRemaining ?? "—"}
+            sub={overview ? "Synced with your account" : "Sign in to see your balance"}
             color="accent"
           />
           <StatCard
             icon={Sparkles}
             label="Plan"
-            value="Free"
+            value={planName}
             sub="Upgrade for team features"
             color="success"
           />
@@ -256,15 +286,15 @@ function DashboardPage() {
               >
                 <div className="aspect-square bg-checkerboard relative overflow-hidden">
                   <img
-                    src={item.resultUrl}
-                    alt={item.fileName}
+                    src={item.resultDataUrl}
+                    alt={item.filename}
                     className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
                   />
                 </div>
                 <div className="p-3">
-                  <p className="text-xs font-medium text-foreground truncate">{item.fileName}</p>
+                  <p className="text-xs font-medium text-foreground truncate">{item.filename}</p>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    {new Date(item.processedAt).toLocaleDateString()}
+                    {new Date(item.timestamp).toLocaleDateString()}
                   </p>
                 </div>
               </div>

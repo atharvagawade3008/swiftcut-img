@@ -22,6 +22,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Switch } from "@/components/ui/switch";
 import { useAuth } from "@/hooks/useAuth";
 import { validateFileBasics, validateDecodable, describeFile } from "@/lib/image-validation";
+import { removeBackgroundLocally } from "@/lib/local-background-removal";
 import { ACCEPTED_EXTENSIONS, ACCEPTED_MIME_TYPES, MAX_FILE_SIZE_BYTES, formatBytes } from "@/lib/pricing";
 import {
   startBackgroundRemoval,
@@ -65,16 +66,6 @@ type DropzoneState =
     }
   | { kind: "error"; file?: File; message: string; code: string }
   | ({ kind: "signin_gate" } & SelectedMeta);
-
-function loadImage(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error("image decode"));
-    img.src = src;
-  });
-}
 
 function buildSelected(
   base: { file: File; previewUrl: string },
@@ -202,6 +193,14 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
       reader.readAsDataURL(file);
     });
 
+  const blobToDataUrl = (blob: Blob): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = () => reject(reader.error ?? new Error("read"));
+      reader.readAsDataURL(blob);
+    });
+
   const handleFile = useCallback(async (file: File) => {
     const basic = validateFileBasics(file);
     if (!basic.ok) {
@@ -301,74 +300,6 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
     setState({ kind: "idle" });
   };
 
-  const applyMaskToImage = async (
-    imageDataUrl: string,
-    maskDataUrl: string,
-  ): Promise<{ dataUrl: string; blob: Blob }> => {
-    const imageEl = await loadImage(imageDataUrl);
-    const maskEl = await loadImage(maskDataUrl);
-    const width = imageEl.naturalWidth || maskEl.naturalWidth;
-    const height = imageEl.naturalHeight || maskEl.naturalHeight;
-
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("canvas not supported");
-
-    const maskCanvas = document.createElement("canvas");
-    maskCanvas.width = width;
-    maskCanvas.height = height;
-    const mctx = maskCanvas.getContext("2d");
-    if (!mctx) throw new Error("canvas not supported");
-    mctx.drawImage(maskEl, 0, 0, width, height);
-    const maskData = mctx.getImageData(0, 0, width, height).data;
-
-    // Detect whether maskEl is an already-transparent/cutout image vs a B&W mask
-    let transparentPixelCount = 0;
-    let coloredPixelCount = 0;
-    const totalPixels = maskData.length / 4;
-    const step = Math.max(1, Math.floor(totalPixels / 2000));
-
-    for (let i = 0; i < maskData.length; i += step * 4) {
-      const r = maskData[i]!;
-      const g = maskData[i + 1]!;
-      const b = maskData[i + 2]!;
-      const a = maskData[i + 3]!;
-
-      if (a < 250) {
-        transparentPixelCount++;
-      }
-      if (Math.abs(r - g) > 12 || Math.abs(g - b) > 12 || Math.abs(r - b) > 12) {
-        coloredPixelCount++;
-      }
-    }
-
-    const sampledTotal = Math.floor(totalPixels / step);
-    const isAlreadyCutout = transparentPixelCount > sampledTotal * 0.005 || coloredPixelCount > sampledTotal * 0.005;
-
-    ctx.clearRect(0, 0, width, height);
-
-    if (isAlreadyCutout) {
-      // n8n or the service returned an ALREADY-processed transparent/cutout PNG image!
-      ctx.drawImage(maskEl, 0, 0, width, height);
-    } else {
-      // It is a Black & White segmentation mask
-      ctx.drawImage(imageEl, 0, 0, width, height);
-      const output = ctx.getImageData(0, 0, width, height);
-      for (let i = 0; i < maskData.length; i += 4) {
-        const lum = (maskData[i]! + maskData[i + 1]! + maskData[i + 2]!) / 3;
-        output.data[i + 3] = Math.round(lum);
-      }
-      ctx.putImageData(output, 0, 0);
-    }
-
-    const blob: Blob = await new Promise((resolve, reject) => {
-      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob failed"))), "image/png");
-    });
-    return { dataUrl: canvas.toDataURL("image/png"), blob };
-  };
-
   const onStartProcessing = async () => {
     if (state.kind !== "selected") return;
 
@@ -415,17 +346,27 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
       }, 220);
 
       const imageDataUrl = await fileToDataUrl(file);
-      const apiInput =
-        width !== undefined && height !== undefined
-          ? { filename: file.name, size: file.size, width, height, imageDataUrl }
-          : { filename: file.name, size: file.size, imageDataUrl };
-      const result = await startBackgroundRemoval({ data: apiInput });
+
+      // Remove the background on the device (no n8n, no API key).
+      const blob = await removeBackgroundLocally(file, (pct, message) => {
+        setState((prev) =>
+          prev.kind === "processing"
+            ? { ...prev, progress: Math.max(prev.progress, Math.min(90, 10 + Math.round(pct * 0.8))), message }
+            : prev,
+        );
+      });
+      const dataUrl = await blobToDataUrl(blob);
 
       setState((prev) =>
-        prev.kind === "processing" ? { ...prev, progress: 94, message: "Composing transparent result..." } : prev,
+        prev.kind === "processing" ? { ...prev, progress: 96, message: "Saving your result..." } : prev,
       );
 
-      const { dataUrl, blob } = await applyMaskToImage(imageDataUrl, result.maskDataUrl);
+      const apiInput =
+        width !== undefined && height !== undefined
+          ? { filename: file.name, size: file.size, width, height, imageDataUrl, resultDataUrl: dataUrl }
+          : { filename: file.name, size: file.size, imageDataUrl, resultDataUrl: dataUrl };
+      const result = await startBackgroundRemoval({ data: apiInput });
+
       const finalized = await finalizeBackgroundRemoval({
         data: { jobId: result.jobId, resultDataUrl: dataUrl },
       });

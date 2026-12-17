@@ -16,6 +16,10 @@ const StartInput = z.object({
     .string()
     .startsWith("data:image/")
     .max(20 * 1024 * 1024),
+  resultDataUrl: z
+    .string()
+    .startsWith("data:image/png;base64,")
+    .max(30 * 1024 * 1024),
 });
 
 export class ProcessingError extends Error {
@@ -34,15 +38,14 @@ function decodeDataUrl(dataUrl: string): Uint8Array {
 }
 
 /**
- * Runs the real background removal:
- * validate -> check credits (if authenticated) -> AI mask -> record job (if authenticated).
+ * Records the cutout made on the device in the browser:
+ * validate -> check credits (if authenticated) -> record job -> charge credits.
  */
 export const startBackgroundRemoval = createServerFn({ method: "POST" })
   .middleware([optionalSupabaseAuth])
   .inputValidator((input: unknown) => StartInput.parse(input))
   .handler(async ({ data, context }) => {
     const { userId } = context;
-    const { generateForegroundMask, AiProcessingError } = await import("./background-removal.server");
 
     // --- server-side validation (never trust the browser) ---
     const bytes = decodeDataUrl(data.imageDataUrl);
@@ -60,24 +63,20 @@ export const startBackgroundRemoval = createServerFn({ method: "POST" })
         "Please upload a JPG, PNG, or WEBP image.",
       );
 
+    // The cutout is made in the browser (on-device model). Validate it here.
+    const resultBytes = decodeDataUrl(data.resultDataUrl);
+    if (resultBytes.byteLength === 0 || sniffImageFormat(resultBytes) !== "png")
+      throw new ProcessingError(
+        "INVALID_RESULT",
+        "We couldn't build the transparent PNG. Please try again.",
+      );
+
     // Guest mode (unauthenticated user)
     if (!userId) {
-      try {
-        const maskDataUrl = await generateForegroundMask(data.imageDataUrl, bytes, format, data.filename);
-        return {
-          jobId: crypto.randomUUID(),
-          maskDataUrl,
-          creditsRemaining: undefined,
-        };
-      } catch (error) {
-        if (error instanceof ProcessingError) throw error;
-        if (error instanceof AiProcessingError) throw new ProcessingError(error.code, error.message);
-        console.error("[snapcut] unexpected processing failure (guest)", error);
-        throw new ProcessingError(
-          "PROCESSING_FAILED",
-          "We couldn't remove the background from this image. Please try again.",
-        );
-      }
+      return {
+        jobId: crypto.randomUUID(),
+        creditsRemaining: undefined,
+      };
     }
 
     // Authenticated user path
@@ -120,56 +119,31 @@ export const startBackgroundRemoval = createServerFn({ method: "POST" })
       throw new ProcessingError("JOB_CREATE_FAILED", "We couldn't start processing. Please try again.");
     }
 
-    try {
-      const maskDataUrl = await generateForegroundMask(data.imageDataUrl, bytes, format, data.filename);
+    const { data: newBalance, error: creditError } = await supabaseAdmin.rpc("consume_credits", {
+      _user_id: userId,
+      _amount: CREDIT_COST_PER_IMAGE,
+      _reference: job.id,
+    });
 
-      const { data: newBalance, error: creditError } = await supabaseAdmin.rpc("consume_credits", {
-        _user_id: userId,
-        _amount: CREDIT_COST_PER_IMAGE,
-        _reference: job.id,
-      });
-
-      if (creditError || newBalance === null) {
-        await supabaseAdmin
-          .from("processing_jobs")
-          .update({ status: "FAILED", error_code: "INSUFFICIENT_CREDITS" })
-          .eq("id", job.id);
-        throw new ProcessingError(
-          "INSUFFICIENT_CREDITS",
-          "You've used all your available credits. Upgrade your plan or purchase additional credits to continue.",
-        );
-      }
-
-      return {
-        jobId: job.id as string,
-        maskDataUrl,
-        creditsRemaining: newBalance as number,
-      };
-    } catch (error) {
-      const code =
-        error instanceof AiProcessingError
-          ? error.code
-          : error instanceof ProcessingError
-            ? error.code
-            : "PROCESSING_FAILED";
-      if (code !== "INSUFFICIENT_CREDITS") {
-        await supabaseAdmin
-          .from("processing_jobs")
-          .update({
-            status: "FAILED",
-            error_code: code,
-            processing_completed_at: new Date().toISOString(),
-          })
-          .eq("id", job.id);
-      }
-      if (error instanceof ProcessingError) throw error;
-      if (error instanceof AiProcessingError) throw new ProcessingError(error.code, error.message);
-      console.error("[snapcut] unexpected processing failure", error);
+    if (creditError || newBalance === null) {
+      await supabaseAdmin
+        .from("processing_jobs")
+        .update({
+          status: "FAILED",
+          error_code: "INSUFFICIENT_CREDITS",
+          processing_completed_at: new Date().toISOString(),
+        })
+        .eq("id", job.id);
       throw new ProcessingError(
-        "PROCESSING_FAILED",
-        "We couldn't remove the background from this image. Your credit was not charged. Please try again.",
+        "INSUFFICIENT_CREDITS",
+        "You've used all your available credits. Upgrade your plan or purchase additional credits to continue.",
       );
     }
+
+    return {
+      jobId: job.id as string,
+      creditsRemaining: newBalance as number,
+    };
   });
 
 const FinalizeInput = z.object({
