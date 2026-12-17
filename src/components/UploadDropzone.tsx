@@ -75,6 +75,27 @@ function buildSelected(
   return base;
 }
 
+/** Detects API quota / free-tier errors so they get a clear message. */
+function isApiFreeTierError(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return typeof error === "string" && isApiFreeTierText(error);
+  }
+  const e = error as { status?: unknown; code?: unknown; message?: unknown; cause?: unknown };
+  if (e.status === 402 || e.status === 429) return true;
+  const parts: string[] = [];
+  if (typeof e.code === "string") parts.push(e.code);
+  if (typeof e.message === "string") parts.push(e.message);
+  if (e.cause instanceof Error) parts.push(e.cause.message);
+  else if (typeof e.cause === "string") parts.push(e.cause);
+  return isApiFreeTierText(parts.join(" "));
+}
+
+function isApiFreeTierText(text: string): boolean {
+  return /(?:\b402\b|\b429\b|free[\s_-]?tier|free[\s_-]?usage|usage[\s_-]?limit|token[\s_-]?limit|quota|rate[\s_-]?limit|too many requests|insufficient[\s_-]?quota|api[\s_-]?key.{0,20}(?:limit|expired|exhausted)|(?:tokens?|credits?|usage).{0,20}(?:finished|exhausted|used up|ran out|limit reached))/i.test(
+    text,
+  );
+}
+
 export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
   const { user, loading: authLoading } = useAuth();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -441,11 +462,20 @@ export function UploadDropzone({ autoFocus = false }: { autoFocus?: boolean }) {
       }
     } catch (error) {
       if (progressInterval) clearInterval(progressInterval);
-      const code = error instanceof ProcessingError ? error.code : "PROCESSING_FAILED";
+      const freeTierExhausted =
+        !(error instanceof ProcessingError) && isApiFreeTierError(error);
+      const code =
+        error instanceof ProcessingError
+          ? error.code
+          : freeTierExhausted
+            ? "API_FREE_TIER_EXHAUSTED"
+            : "PROCESSING_FAILED";
       const message =
         error instanceof ProcessingError
           ? error.message
-          : "We couldn't remove the background from this image. Please try again.";
+          : freeTierExhausted
+            ? "The API free tier usage is finished. Please try again later or upgrade the plan."
+            : "We couldn't remove the background from this image. Please try again.";
       setState({ kind: "error", file, message, code });
       toast.error(message);
     }

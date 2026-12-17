@@ -24,7 +24,7 @@ IMPORTANT:
 
 - Use Razorpay for payments.
 
-- Use Netlify for frontend hosting.
+- Use Vercel for frontend hosting.
 
 - Use GitHub for source control.
 
@@ -1716,7 +1716,7 @@ Frontend deployment:
 
 - React + Vite
 
-- Netlify
+- Vercel
 
 - GitHub-connected deployment
 
@@ -1756,7 +1756,7 @@ Use service dashboards for monitoring.
 
 Primary monitoring sources:
 
-- Netlify deployment logs
+- Vercel deployment logs
 
 - n8n execution history
 
@@ -2020,7 +2020,7 @@ Create a comprehensive README containing:
 
 14. Razorpay webhook setup
 
-15. Netlify deployment
+15. Vercel deployment
 
 16. GitHub workflow
 
@@ -2340,7 +2340,7 @@ DEPLOYMENT:
 
 - React/Vite builds successfully.
 
-- Netlify deployment is supported.
+- Vercel deployment is supported.
 
 - GitHub-ready project is provided.
 
